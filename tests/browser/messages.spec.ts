@@ -227,3 +227,43 @@ test("delivery event reaches external shadow host listener with no form data", a
     ),
   ).toBe(true);
 });
+
+test("a throwing widget render can be retried and its stale callback is ignored", async ({ page }) => {
+  let sends = 0;
+  await page.route("**/api/contact", (route) => { sends++; return route.abort(); });
+  await page.route("https://challenges.cloudflare.com/**", (route) => route.fulfill({
+    contentType: "text/javascript",
+    body: `window.turnstile = {
+      render(element, options) {
+        if (!window.failedWidget) {
+          window.failedWidget = options;
+          throw new Error("Cannot render");
+        }
+        options.callback("mock-fresh-token");
+        return "widget";
+      },
+      remove() {}
+    };`,
+  }));
+  await page.goto("/?provider=remote");
+  const retry = page.getByRole("button", { name: "Retry verification" });
+  await expect(retry).toBeVisible();
+  await page.evaluate(() => (window as any).failedWidget.callback("stale-token"));
+  await expect(page.locator("#submit")).toBeDisabled();
+  await retry.click();
+  await expect(page.locator("#submit")).toBeEnabled();
+  await expect(retry).toBeHidden();
+  expect(sends).toBe(0);
+});
+
+test("a stale disposer leaves a later mount active", async ({ page }) => {
+  await page.goto("/");
+  const sameMount = await page.evaluate(() => {
+    const form = window as any;
+    form.dispose();
+    const current = form.mountAgain();
+    form.dispose();
+    return current === form.mountAgain();
+  });
+  expect(sameMount).toBe(true);
+});
