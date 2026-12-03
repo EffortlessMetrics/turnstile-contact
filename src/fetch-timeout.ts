@@ -9,16 +9,25 @@ export class FetchTimeoutError extends Error {
   }
 }
 
-export async function fetchWithTimeout(
+export function fetchWithTimeout(
   url: string | URL | Request,
   options: FetchTimeoutOptions = {},
 ): Promise<Response> {
+  return fetchAndReadWithTimeout(url, options, (response) => response);
+}
+
+export async function fetchAndReadWithTimeout<T>(
+  url: string | URL | Request,
+  options: FetchTimeoutOptions,
+  read: (response: Response) => T | Promise<T>,
+): Promise<T> {
   const { timeout = 30000, signal, ...fetchOptions } = options;
+  const run = async (signal: AbortSignal) =>
+    read(await fetch(url, { ...fetchOptions, signal }));
 
   if (typeof AbortSignal !== "undefined" && "timeout" in AbortSignal && !signal) {
     try {
-      const timeoutSignal = AbortSignal.timeout(timeout);
-      return await fetch(url, { ...fetchOptions, signal: timeoutSignal });
+      return await run(AbortSignal.timeout(timeout));
     } catch (error) {
       if (
         error instanceof Error &&
@@ -38,24 +47,16 @@ export async function fetchWithTimeout(
     controller.abort();
   }, timeout);
 
-  if (signal) {
-    signal.addEventListener("abort", () => {
-      if (timeoutCause !== "timeout") {
-        timeoutCause = "external";
-      }
-      controller.abort();
-    });
-  }
+  const abortFromCaller = () => {
+    if (timeoutCause !== "timeout") timeoutCause = "external";
+    controller.abort();
+  };
+  if (signal?.aborted) abortFromCaller();
+  else signal?.addEventListener("abort", abortFromCaller, { once: true });
 
   try {
-    const response = await fetch(url, {
-      ...fetchOptions,
-      signal: controller.signal,
-    });
-    clearTimeout(timeoutId);
-    return response;
+    return await run(controller.signal);
   } catch (error) {
-    clearTimeout(timeoutId);
     if (
       error instanceof Error &&
       (error.name === "AbortError" || error.name === "TimeoutError") &&
@@ -64,5 +65,8 @@ export async function fetchWithTimeout(
       throw new FetchTimeoutError(url.toString(), timeout);
     }
     throw error;
+  } finally {
+    clearTimeout(timeoutId);
+    signal?.removeEventListener("abort", abortFromCaller);
   }
 }

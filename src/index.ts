@@ -1,4 +1,4 @@
-import { fetchWithTimeout, FetchTimeoutError } from "./fetch-timeout";
+import { fetchAndReadWithTimeout, fetchWithTimeout, FetchTimeoutError } from "./fetch-timeout";
 import { fetchWithRetry, FetchRetryError } from "./fetch-retry";
 import { sanitizeContactForm, sanitizeEmail, escapeHtml } from "./sanitize";
 import { ValidationError } from "./errors";
@@ -173,7 +173,7 @@ export async function handleContactPost(request: Request, env: ContactEnv): Prom
     const data = validate(await readBody(request));
     stableDeliveryIdentifier = Boolean(env.RESEND_API_KEY && data.requestId);
 
-    const verified = await fetchWithTimeout(
+    const captcha = await fetchAndReadWithTimeout(
       "https://challenges.cloudflare.com/turnstile/v0/siteverify",
       {
         method: "POST",
@@ -185,13 +185,11 @@ export async function handleContactPost(request: Request, env: ContactEnv): Prom
         }),
         timeout: 5000,
       },
+      async (verified) => {
+        if (!verified.ok) throw new RequestError(502, "Verification is unavailable. Please try again.");
+        return (await verified.json()) as { success?: boolean; hostname?: string; action?: string };
+      },
     );
-    if (!verified.ok) throw new RequestError(502, "Verification is unavailable. Please try again.");
-    const captcha = (await verified.json()) as {
-      success?: boolean;
-      hostname?: string;
-      action?: string;
-    };
     if (
       captcha.success !== true ||
       captcha.hostname !== hostname ||

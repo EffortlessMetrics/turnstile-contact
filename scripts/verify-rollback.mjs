@@ -71,16 +71,21 @@ for (const [stage, archive] of [
       resolve(root, "node_modules/@effortlessmetrics/contact-core/dist/index.js"),
     ).href,
   };
-  execFileSync(process.execPath, ["scripts/contact-tests.mjs"], { env, stdio: "inherit" });
+  execFileSync(process.execPath, [resolve("scripts/contact-tests.mjs")], {
+    cwd: root, env, stdio: "inherit",
+  });
+  const endpointReport = JSON.parse(await readFile(resolve(root, ".evidence/contact-tests.json"), "utf8"));
   if (stage === "candidate")
     execFileSync(process.execPath, ["scripts/message-contract-tests.mjs"], {
       env,
       stdio: "inherit",
     });
-  execFileSync(process.execPath, ["node_modules/@playwright/test/cli.js", "test"], {
-    env,
+  const browserReport = resolve(root, stage + "-browser.json");
+  execFileSync(process.execPath, ["node_modules/@playwright/test/cli.js", "test", "--reporter=list,json"], {
+    env: { ...env, PLAYWRIGHT_JSON_OUTPUT_FILE: browserReport },
     stdio: "inherit",
   });
+  const { stats } = JSON.parse(await readFile(browserReport, "utf8"));
   receipts.push({
     stage,
     version: installed.version,
@@ -88,8 +93,9 @@ for (const [stage, archive] of [
     sha512: createHash("sha512")
       .update(await readFile(archive))
       .digest("hex"),
-    endpointCases: 20,
-    browserCases: stage === "candidate" ? 30 : 15,
+    endpointCases: endpointReport.results.length,
+    browserCases: stats.expected,
+    browserSkipped: stats.skipped,
   });
 }
 assert.equal(receipts[0].sha512, receipts[2].sha512);
