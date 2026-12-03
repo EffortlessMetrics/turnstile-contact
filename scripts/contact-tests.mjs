@@ -68,6 +68,7 @@ globalThis.fetch = async (url, options) => {
   }
   throw new Error("Unexpected network request");
 };
+const candidate = process.env.CONTACT_EXPECT_MESSAGE_API !== "false";
 const results = [];
 async function check(name, run) {
   calls = [];
@@ -154,6 +155,18 @@ try {
     );
     assert.equal(calls.length, 0);
   });
+  if (candidate)
+    await check("JSON media type matches exactly and accepts charset parameters", async () => {
+      for (const type of ["application/jsonp", "application/json-seq"]) {
+        const result = await onRequestPost({ request: request(body, { "Content-Type": type }), env: env() });
+        assert.equal(result.status, 415);
+      }
+      assert.equal(calls.length, 0);
+      const result = await onRequestPost({
+        request: request(body, { "Content-Type": "Application/JSON; charset=UTF-8" }), env: env(),
+      });
+      assert.equal(result.status, 200);
+    });
   await check("single increment per IP and verified email; no shared origin bucket", async () => {
     const e = env();
     assert.equal((await onRequestPost({ request: request(), env: e })).status, 200);
@@ -264,7 +277,9 @@ try {
       assert.equal(calls.filter((c) => c.url.includes("resend")).length, 1);
       calls = [];
       vendor = [503, 503];
-      assert.equal((await onRequestPost({ request: request(), env: env() })).status, 504);
+      const exhausted = await onRequestPost({ request: request(), env: env() });
+      assert.equal(exhausted.status, candidate ? 502 : 504);
+      if (candidate) assert.equal((await exhausted.json()).code, "service-unavailable");
       assert.equal(calls.filter((c) => c.url.includes("resend")).length, 2);
     },
   );
@@ -365,7 +380,7 @@ try {
       globalThis.fetch = prior;
     }
   });
-  if (process.env.CONTACT_EXPECT_MESSAGE_API !== "false")
+  if (candidate)
     await check("verification deadline includes reading the provider response body", async () => {
       const prior = globalThis.fetch;
       const providerCalls = [];

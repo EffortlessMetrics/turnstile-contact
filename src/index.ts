@@ -43,7 +43,8 @@ function requestOrigin({ request, env }: Context): string | undefined {
     : undefined;
 }
 async function readBody(request: Request) {
-  if (!request.headers.get("Content-Type")?.toLowerCase().startsWith("application/json"))
+  const mediaType = request.headers.get("Content-Type")?.split(";", 1)[0].trim().toLowerCase();
+  if (mediaType !== "application/json")
     throw new RequestError(415, "Use a JSON request.");
   if (Number(request.headers.get("Content-Length")) > API.CONTACT.MAX_REQUEST_BODY_SIZE)
     throw new RequestError(413, "Message is too large.");
@@ -249,7 +250,8 @@ export async function handleContactPost(request: Request, env: ContactEnv): Prom
     }
     if (error instanceof ValidationError)
       return response(400, { error: "Check your message fields." }, origin);
-    if (error instanceof FetchTimeoutError || error instanceof FetchRetryError)
+    const cause = error instanceof FetchRetryError ? error.lastError : error;
+    if (cause instanceof FetchTimeoutError)
       return response(
         504,
         {

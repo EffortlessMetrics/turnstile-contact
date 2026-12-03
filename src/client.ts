@@ -175,33 +175,45 @@ export function mountContactForm(options: ContactFormOptions): () => void {
     if (disposed || !navigator.onLine || !turnstile) return;
     const generation = ++widgetGeneration;
     expire();
-    if (widgetId) turnstile.remove(widgetId);
-    widgetId = turnstile.render(challenge, {
-      sitekey: options.sitekey,
-      ...(options.action ? { action: options.action } : {}),
-      theme: "auto",
-      size: compact.matches ? "compact" : "normal",
-      callback: (value) => {
-        if (disposed || generation !== widgetGeneration) return;
-        if (!navigator.onLine) return;
-        token = value;
-        retryVisible(false);
-        submitButton.disabled = sending || !token;
-        setVerification("verification-ready", "Verification ready.");
-      },
-      "expired-callback": () => {
-        if (disposed || generation !== widgetGeneration) return;
-        expire();
-        retryVisible(navigator.onLine);
-        setVerification("verification-expired", "Verification expired. Please verify again.");
-      },
-      "error-callback": () => {
-        if (disposed || generation !== widgetGeneration) return;
-        expire();
-        retryVisible(navigator.onLine);
-        setVerification("verification-failed", "Verification failed. Please verify again.");
-      },
-    });
+    const failed = () => {
+      expire();
+      retryVisible(navigator.onLine);
+      setVerification("verification-failed", "Verification failed. Please verify again.");
+    };
+    try {
+      if (widgetId) {
+        turnstile.remove(widgetId);
+        widgetId = "";
+      }
+      widgetId = turnstile.render(challenge, {
+        sitekey: options.sitekey,
+        ...(options.action ? { action: options.action } : {}),
+        theme: "auto",
+        size: compact.matches ? "compact" : "normal",
+        callback: (value) => {
+          if (disposed || generation !== widgetGeneration) return;
+          if (!navigator.onLine) return;
+          token = value;
+          retryVisible(false);
+          submitButton.disabled = sending || !token;
+          setVerification("verification-ready", "Verification ready.");
+        },
+        "expired-callback": () => {
+          if (disposed || generation !== widgetGeneration) return;
+          expire();
+          retryVisible(navigator.onLine);
+          setVerification("verification-expired", "Verification expired. Please verify again.");
+        },
+        "error-callback": () => {
+          if (disposed || generation !== widgetGeneration) return;
+          failed();
+        },
+      });
+    } catch {
+      // A provider can register callbacks before a render attempt throws.
+      widgetGeneration++;
+      failed();
+    }
   };
   const startVerification = () => {
     if (disposed || sending) return;
@@ -377,12 +389,13 @@ export function mountContactForm(options: ContactFormOptions): () => void {
     listener,
   );
   const dispose = () => {
+    if (disposed) return;
     disposed = true;
     events.abort();
     requestController?.abort();
     cancelLoader();
-    if (widgetId) provider()?.remove(widgetId);
     mounts.delete(form);
+    if (widgetId) provider()?.remove(widgetId);
   };
   mounts.set(form, dispose);
   startVerification();

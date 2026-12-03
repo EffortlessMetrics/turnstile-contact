@@ -109,6 +109,8 @@ Exports handleContactPost, handleContactOptions, handleContactGet and structural
 
 CONTACT_TURNSTILE_ACTION is optional for the established action-free widget. When configured, the action must be valid and match exactly. Token success and hostname always require verification. CAPTCHA verification is never retried and times out after five seconds. Origin constraints are not authentication.
 
+POST accepts `application/json` with optional parameters such as `charset=utf-8`. The candidate returns 415 for other media types.
+
 POST JSON: name (100), email (254), subject (200), message (5000), turnstileToken (2048). Additive requestId, if supplied, must be UUID v4. Streamed body cap is 16 KiB. Header controls are rejected and HTML escapes user content; legitimate code stays text. No bodies, tokens, credentials or addresses are logged. Clients retain fields on failure and get a fresh token; unchanged retries retain requestId.
 
 Configured Resend is always selected, with bounded retry and a stable hashed idempotency key tied to origin/action, sender/recipient, identifier and fields. Without requestId the legacy token is the identifier; a fresh token cannot provide the same cross-request idempotency guarantee. Resend failure never switches providers. Only absent Resend selects Mailgun, preserving escaped HTML/text and reply-to. Mailgun times out after eight seconds and has no automatic retries because ambiguous sends lack an equivalent idempotency contract. Acceptance is not inbox delivery or exactly-once delivery. Errors offer no email/mailto fallback.
@@ -121,7 +123,7 @@ npm ci, npm test and npm run test:packed build ESM/declarations, typecheck, test
 
 No credentials, widget keys, account provisioning, private application content or personal font/photo binaries are included.
 
-Timeout guidance distinguishes verification from ambiguous delivery. The candidate applies the five-second verification deadline through receipt and parsing of the response body. Only Resend requests with requestId describe a stable retry identifier; Mailgun and legacy Resend requests warn that a new attempt may duplicate delivery. Endpoint tests run against both the build and an independent packed install. Three additional mock-time memory tests cover limits, capacity and expiry.
+The candidate reports exhausted Resend service failures with HTTP 502 and the `service-unavailable` code. A verification or delivery deadline returns HTTP 504. The candidate applies the five-second verification deadline through receipt and parsing of the response body. Only Resend requests with requestId describe a stable retry identifier; Mailgun and legacy Resend requests warn that a new attempt may duplicate delivery. Endpoint tests run against both the build and an independent packed install. Three additional mock-time memory tests cover limits, capacity and expiry.
 
 Offline/reconnect invalidates the old widget generation. Fresh verification renders a new widget; stale success/error/expiry callbacks cannot enable submission or replace current status.
 
