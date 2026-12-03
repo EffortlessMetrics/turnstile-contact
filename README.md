@@ -129,6 +129,10 @@ Offline/reconnect invalidates the old widget generation. Fresh verification rend
 
 ## Runtime and release preparation
 
+Use Node 26.14.0 (`nvm use`) and npm 12.2.3 to build and qualify the package.
+The minimum supported consumer runtime is Node 22.18.0. CI also runs the build
+and server checks on Node 22.18.0 and Node 24.
+
 The package is ESM-only. The server root uses standard Fetch, Web Crypto, FormData
 and TextEncoder APIs; consumers supply the trusted platform IP header and optional
 structural KV binding. Node imports require the declared Node engine. No runtime

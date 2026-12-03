@@ -36,9 +36,9 @@
     "test:rollback": "node scripts/verify-rollback.mjs"
   },
   "devDependencies": {
-    "@playwright/test": "^1.58.2",
-    "typescript": "5.9.3",
-    "vite-plus": "1.0.0"
+    "@playwright/test": "^1.65.2",
+    "typescript": "7.0.2",
+    "vite-plus": "1.9.0"
   },
   "engines": {
     "node": ">=22.18.0"
@@ -57,5 +57,6 @@
   "publishConfig": {
     "access": "public",
     "registry": "https://registry.npmjs.org/"
-  }
+  },
+  "packageManager": "npm@12.2.3"
 }
