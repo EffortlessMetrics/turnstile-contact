@@ -127,10 +127,14 @@ export function mountContactForm(options: ContactFormOptions): () => void {
     submitButton.disabled = true;
   };
   expire();
-  const values = () =>
-    Object.fromEntries(fields.map((name) => [name, new FormData(form).get(name)]));
+  const values = () => {
+    const data = new FormData(form);
+    return Object.fromEntries(fields.map((name) => [name, data.get(name)]));
+  };
+  let lastStoredDraft: string | null = null;
   try {
-    const draft = persistDraft ? JSON.parse(localStorage.getItem(draftKey) ?? "null") : null;
+    if (persistDraft) lastStoredDraft = localStorage.getItem(draftKey);
+    const draft = lastStoredDraft && JSON.parse(lastStoredDraft);
     if (draft && typeof draft === "object")
       for (const name of fields) {
         const field = form.elements.namedItem(name);
@@ -155,7 +159,11 @@ export function mountContactForm(options: ContactFormOptions): () => void {
       requestId = crypto.randomUUID();
       if (!sending || form.dataset.contactState === "accepted") setDelivery("idle", "");
       try {
-        if (persistDraft) localStorage.setItem(draftKey, JSON.stringify(values()));
+        if (persistDraft) {
+          const draft = JSON.stringify(values());
+          localStorage.setItem(draftKey, draft);
+          lastStoredDraft = draft;
+        }
       } catch {
         /* Keep typing usable. */
       }
@@ -329,7 +337,9 @@ export function mountContactForm(options: ContactFormOptions): () => void {
           form.reset();
           requestId = crypto.randomUUID();
           try {
-            if (persistDraft) localStorage.removeItem(draftKey);
+            if (lastStoredDraft !== null && localStorage.getItem(draftKey) === lastStoredDraft)
+              localStorage.removeItem(draftKey);
+            lastStoredDraft = null;
           } catch {
             /* Visible acceptance remains valid. */
           }

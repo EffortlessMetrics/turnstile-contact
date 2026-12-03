@@ -365,6 +365,35 @@ try {
       globalThis.fetch = prior;
     }
   });
+  if (process.env.CONTACT_EXPECT_MESSAGE_API !== "false")
+    await check("verification deadline includes reading the provider response body", async () => {
+      const prior = globalThis.fetch;
+      const providerCalls = [];
+      globalThis.fetch = async (url, { signal }) => {
+        providerCalls.push(url);
+        return new Response(new ReadableStream({
+          start(controller) {
+            signal.addEventListener("abort", () => controller.error(signal.reason), { once: true });
+          },
+        }));
+      };
+      const deadline = AbortSignal.timeout;
+      AbortSignal.timeout = (ms) => {
+        assert.equal(ms, 5000);
+        const controller = new AbortController();
+        setTimeout(() => controller.abort(new DOMException("Timed out", "TimeoutError")), 20);
+        return controller.signal;
+      };
+      try {
+        const result = await onRequestPost({ request: request(), env: env() });
+        assert.equal(result.status, 504);
+        assert.match((await result.json()).error, /Verification timed out/);
+        assert.deepEqual(providerCalls, ["https://challenges.cloudflare.com/turnstile/v0/siteverify"]);
+      } finally {
+        AbortSignal.timeout = deadline;
+        globalThis.fetch = prior;
+      }
+    });
   await check(
     "legacy action-free widget and four-field contract retain host verification",
     async () => {

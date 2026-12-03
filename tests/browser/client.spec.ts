@@ -36,6 +36,7 @@ test("accepted and repeated sends announce accessibly, show one check and use ne
   await expect(page.locator("#delivery")).toHaveAttribute("aria-atomic", "true");
   await expect(page.locator("#accepted")).toHaveAttribute("aria-hidden", "true");
   await expect(page.getByLabel("Message", { exact: true })).toHaveValue("");
+  expect(await page.evaluate(() => localStorage.getItem("contact-form-draft"))).toBeNull();
   await fields(page, "Second subject");
   await expect(page.locator("#accepted")).toBeHidden();
   await page.getByRole("button", { name: "Send message", exact: true }).click();
@@ -150,4 +151,29 @@ test("an acceptance listener can create a new draft without it being erased", as
   await expect(page.locator("#delivery")).toHaveText("");
   await expect(page.locator("#accepted")).toBeHidden();
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem("contact-form-draft")!).message)).toBe("Draft created by listener");
+});
+
+test("acceptance preserves a newer draft saved by another tab", async ({ page, context }) => {
+  test.skip(process.env.CONTACT_EXPECT_MESSAGE_API !== "true", "Published baseline predates this fix");
+  const pending = page.waitForEvent("request", (request) => request.url().endsWith("/api/contact"));
+  let accept!: () => void;
+  const release = new Promise<void>((resolve) => { accept = resolve; });
+  await page.route("**/api/contact", async (route) => {
+    await release;
+    await route.fulfill({ json: { success: true } });
+  });
+  await page.goto("/");
+  await fields(page);
+  await page.getByRole("button", { name: "Send message", exact: true }).click();
+  await pending;
+
+  const otherTab = await context.newPage();
+  await otherTab.goto("/");
+  const message = otherTab.getByLabel("Message", { exact: true });
+  await expect(message).toHaveValue("Synthetic message, never delivered.");
+  await message.fill("Unsent draft from the other tab");
+  accept();
+  await expect(page.locator("#accepted")).toBeVisible();
+  await otherTab.reload();
+  await expect(message).toHaveValue("Unsent draft from the other tab");
 });
