@@ -27,7 +27,7 @@ else {
     ],
     { encoding: "utf8" },
   );
-  const previous = JSON.parse(output)[0];
+  const [previous] = Object.values(JSON.parse(output));
   assert.equal(
     previous.integrity,
     "sha512-zMpAzhhJ9K2+MZVcIrhF4Yn4dspBtlpT6n0x2lNoGotARvmKtZaZN03qAYeSLmV3UP5gJ7MFcn+8T1LhzfHGdw==",

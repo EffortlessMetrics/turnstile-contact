@@ -10,11 +10,11 @@ const packDestination = resolve(".qualification/candidate", candidateId);
 await mkdir(packDestination, { recursive: true });
 const packedOutput = execFileSync(
   process.execPath,
-  [npm, "pack", "--json", "--pack-destination", packDestination],
+  [npm, "pack", "--json", "--foreground-scripts=false", "--pack-destination", packDestination],
   { encoding: "utf8" },
 );
-// npm lifecycle commands may print build output before the final JSON array.
-const packed = JSON.parse(packedOutput.slice(packedOutput.lastIndexOf("\n[") + 1))[0];
+// npm 11 returns an array. npm 12 keys its results by package name.
+const [packed] = Object.values(JSON.parse(packedOutput));
 for (const name of [
   "LICENSE",
   "NOTICE",
@@ -99,6 +99,7 @@ for (const resolution of ["NodeNext", "Bundler"]) {
     process.execPath,
     [
       resolve("node_modules/typescript/bin/tsc"),
+      "--ignoreConfig",
       "--noEmit",
       "--strict",
       "--target",
