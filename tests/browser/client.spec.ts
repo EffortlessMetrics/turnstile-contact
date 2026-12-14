@@ -209,6 +209,20 @@ test.describe("local draft recovery", () => {
     });
   }
 
+  for (const malformed of [[], { name: "Partial update", message: 42 }]) {
+    test(`history ignores malformed drafts atomically: ${JSON.stringify(malformed)}`, async ({ page }) => {
+      await page.goto("/");
+      await fields(page);
+      await page.evaluate((draft) => {
+        localStorage.setItem("contact-form-draft", JSON.stringify(draft));
+        window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+      }, malformed);
+      await expect(page.locator("#verification")).toContainText("Draft storage is unavailable");
+      await expect(page.getByLabel("Name", { exact: true })).toHaveValue("Synthetic sender");
+      await expect(page.getByLabel("Message", { exact: true })).toHaveValue("Synthetic message, never delivered.");
+    });
+  }
+
   test("editing an older tab leaves the other draft intact and warns before leaving", async ({
     page, context,
   }) => {

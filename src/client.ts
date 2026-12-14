@@ -157,13 +157,19 @@ export function mountContactForm(options: ContactFormOptions): () => void {
       const stored = localStorage.getItem(draftKey);
       lastStoredDraft = stored;
       const draft = stored === null ? {} : JSON.parse(stored);
-      if (!draft || typeof draft !== "object") return warnDraft();
+      if (
+        !draft ||
+        typeof draft !== "object" ||
+        Array.isArray(draft) ||
+        fields.some((name) => Object.hasOwn(draft, name) && typeof draft[name] !== "string")
+      )
+        return warnDraft();
       for (const name of fields) {
         const field = form.elements.namedItem(name);
         if (!(field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement)) continue;
         if (typeof draft[name] === "string")
           field.value = draft[name].slice(0, field.maxLength < 0 ? undefined : field.maxLength);
-        else if (history) field.value = field.defaultValue;
+        else if (history && stored === null) field.value = field.defaultValue;
       }
     } catch {
       warnDraft();
