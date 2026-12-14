@@ -177,3 +177,104 @@ test("acceptance preserves a newer draft saved by another tab", async ({ page, c
   await otherTab.reload();
   await expect(message).toHaveValue("Unsent draft from the other tab");
 });
+
+test.describe("local draft recovery", () => {
+  test.skip(process.env.CONTACT_EXPECT_MESSAGE_API !== "true", "Published baseline predates this fix");
+
+  for (const change of ["edit", "clear", "accept"]) {
+    test(`history cannot resurrect a draft after ${change}`, async ({ page }) => {
+      await page.route("**/api/contact", (route) => route.fulfill({ json: { success: true } }));
+      await page.goto("/");
+      await fields(page);
+      await page.goto("/?visit=second");
+      const message = page.getByLabel("Message", { exact: true });
+      await expect(message).toHaveValue("Synthetic message, never delivered.");
+      if (change === "accept") {
+        await page.locator("#submit").click();
+        await expect(page.locator("#accepted")).toBeVisible();
+      } else if (change === "clear") {
+        for (const label of ["Name", "Email", "Subject", "Message"])
+          await page.getByLabel(label, { exact: true }).fill("");
+      } else {
+        await message.fill("Newer message");
+      }
+      const expected = change === "edit" ? "Newer message" : "";
+      await page.goBack();
+      await expect(message).toHaveValue(expected);
+      await page.getByLabel("Subject", { exact: true }).fill("Only the subject changed");
+      await page.reload();
+      await expect(message).toHaveValue(expected);
+      await expect(page.getByLabel("Subject", { exact: true })).toHaveValue("Only the subject changed");
+      if (change !== "edit") await expect(page.getByLabel("Email", { exact: true })).toHaveValue("");
+    });
+  }
+
+  for (const malformed of [[], { name: "Partial update", message: 42 }]) {
+    test(`history ignores malformed drafts atomically: ${JSON.stringify(malformed)}`, async ({ page }) => {
+      await page.goto("/");
+      await fields(page);
+      await page.evaluate((draft) => {
+        localStorage.setItem("contact-form-draft", JSON.stringify(draft));
+        window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+      }, malformed);
+      await expect(page.locator("#verification")).toContainText("Draft storage is unavailable");
+      await expect(page.getByLabel("Name", { exact: true })).toHaveValue("Synthetic sender");
+      await expect(page.getByLabel("Message", { exact: true })).toHaveValue("Synthetic message, never delivered.");
+    });
+  }
+
+  test("editing an older tab leaves the other draft intact and warns before leaving", async ({
+    page, context,
+  }) => {
+    await page.route("**/api/contact", (route) => route.fulfill({ json: { success: true } }));
+    await page.goto("/");
+    await fields(page);
+    const other = await context.newPage();
+    await other.goto("/");
+    await other.getByLabel("Message", { exact: true }).fill("Newer draft");
+    await page.getByLabel("Subject", { exact: true }).fill("Older tab only");
+    await expect(page.locator("#verification")).toContainText("changed elsewhere");
+    await expect(page.getByLabel("Subject", { exact: true })).toHaveValue("Older tab only");
+    await page.locator("#submit").click();
+    await expect(page.locator("#accepted")).toBeVisible();
+    await other.reload();
+    await expect(other.getByLabel("Message", { exact: true })).toHaveValue("Newer draft");
+    await expect(other.getByLabel("Subject", { exact: true })).toHaveValue("Synthetic subject");
+  });
+
+  test("a failed save cannot erase a different saved draft on acceptance", async ({ page }) => {
+    await page.route("**/api/contact", (route) => route.fulfill({ json: { success: true } }));
+    await page.goto("/");
+    await fields(page);
+    await page.evaluate(() => {
+      Storage.prototype.setItem = () => { throw new DOMException("Full", "QuotaExceededError"); };
+    });
+    await page.getByLabel("Message", { exact: true }).fill("Unsaved revision");
+    await expect(page.locator("#verification")).toContainText("Draft storage is unavailable");
+    await page.locator("#submit").click();
+    await expect(page.locator("#accepted")).toBeVisible();
+    await page.reload();
+    await expect(page.getByLabel("Message", { exact: true })).toHaveValue("Synthetic message, never delivered.");
+  });
+
+  test("blocked storage keeps editing usable and opt-out never touches storage", async ({ page }) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(window, "localStorage", {
+        get() {
+          document.documentElement?.setAttribute("data-storage-read", "true");
+          throw new DOMException("Blocked", "SecurityError");
+        },
+      });
+    });
+    await page.goto("/");
+    await fields(page);
+    await page.evaluate(() => window.dispatchEvent(new Event("offline")));
+    await expect(page.locator("#verification")).toContainText("Keep this tab open");
+    await expect(page.locator("#verification")).toContainText("Draft storage is unavailable");
+    await page.goto("/?persist=false");
+    await fields(page);
+    await page.evaluate(() => window.dispatchEvent(new Event("offline")));
+    await expect(page.locator("#verification")).toContainText("Keep this tab open");
+    await expect(page.locator("html")).not.toHaveAttribute("data-storage-read", "true");
+  });
+});

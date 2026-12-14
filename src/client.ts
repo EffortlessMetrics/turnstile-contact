@@ -16,6 +16,8 @@ export interface TurnstileClient {
 }
 
 export type ContactMessageCode =
+  | "draft-conflict"
+  | "draft-unavailable"
   | "verification-ready"
   | "verification-expired"
   | "verification-failed"
@@ -95,8 +97,14 @@ export function mountContactForm(options: ContactFormOptions): () => void {
   const compact = matchMedia("(max-width: 360px)");
   const message = (code: ContactMessageCode, fallback: string) =>
     options.messages?.[code] ?? fallback;
+  let verificationText = "";
+  let draftWarning: string | undefined;
+  const showVerification = () => {
+    verificationStatus.textContent = [verificationText, draftWarning].filter(Boolean).join(" ");
+  };
   const setVerification = (code: ContactMessageCode, fallback: string) => {
-    verificationStatus.textContent = message(code, fallback);
+    verificationText = message(code, fallback);
+    showVerification();
   };
   const setDelivery = (
     state: ContactDeliveryState["state"],
@@ -132,20 +140,62 @@ export function mountContactForm(options: ContactFormOptions): () => void {
     return Object.fromEntries(fields.map((name) => [name, data.get(name)]));
   };
   let lastStoredDraft: string | null = null;
-  try {
-    if (persistDraft) lastStoredDraft = localStorage.getItem(draftKey);
-    const draft = lastStoredDraft && JSON.parse(lastStoredDraft);
-    if (draft && typeof draft === "object")
+  const warnDraft = (conflict = false) => {
+    draftWarning = conflict
+      ? message(
+          "draft-conflict",
+          "The saved draft changed elsewhere. Copy your changes before leaving this tab.",
+        )
+      : message(
+          "draft-unavailable",
+          "Draft storage is unavailable. Copy your changes before leaving this tab.",
+        );
+    showVerification();
+  };
+  const restoreDraft = (history: boolean) => {
+    try {
+      const stored = localStorage.getItem(draftKey);
+      lastStoredDraft = stored;
+      const draft = stored === null ? {} : JSON.parse(stored);
+      if (
+        !draft ||
+        typeof draft !== "object" ||
+        Array.isArray(draft) ||
+        fields.some((name) => Object.hasOwn(draft, name) && typeof draft[name] !== "string")
+      )
+        return warnDraft();
       for (const name of fields) {
         const field = form.elements.namedItem(name);
-        if (
-          (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) &&
-          typeof draft[name] === "string"
-        )
+        if (!(field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement)) continue;
+        if (typeof draft[name] === "string")
           field.value = draft[name].slice(0, field.maxLength < 0 ? undefined : field.maxLength);
+        else if (history && stored === null) field.value = field.defaultValue;
       }
-  } catch {
-    /* Storage is optional. */
+    } catch {
+      warnDraft();
+    }
+  };
+  if (persistDraft) {
+    restoreDraft(false);
+    // Browsers may restore older form fields after pageshow, even without the page cache.
+    window.addEventListener(
+      "pageshow",
+      (event) => {
+        const nav = performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming;
+        if (!event.persisted && nav?.type !== "back_forward") return;
+        const identity = requestId;
+        setTimeout(() => {
+          if (disposed || sending || draftWarning !== undefined || identity !== requestId) return;
+          const before = JSON.stringify(values());
+          restoreDraft(true);
+          if (before !== JSON.stringify(values())) {
+            requestId = crypto.randomUUID();
+            setDelivery("idle", "");
+          }
+        }, 0);
+      },
+      listener,
+    );
   }
   form.addEventListener(
     "input",
@@ -160,12 +210,18 @@ export function mountContactForm(options: ContactFormOptions): () => void {
       if (!sending || form.dataset.contactState === "accepted") setDelivery("idle", "");
       try {
         if (persistDraft) {
+          // Do not merge separate enquiries or replace a newer draft with stale fields.
+          if (localStorage.getItem(draftKey) !== lastStoredDraft) return warnDraft(true);
           const draft = JSON.stringify(values());
           localStorage.setItem(draftKey, draft);
           lastStoredDraft = draft;
+          if (draftWarning !== undefined) {
+            draftWarning = undefined;
+            showVerification();
+          }
         }
       } catch {
-        /* Keep typing usable. */
+        warnDraft();
       }
     },
     listener,
@@ -222,7 +278,7 @@ export function mountContactForm(options: ContactFormOptions): () => void {
     if (!navigator.onLine) {
       setVerification(
         "verification-offline",
-        "You are offline. Your draft is kept here; reconnect to verify and send.",
+        "You are offline. Keep this tab open and reconnect to verify and send.",
       );
       return;
     }
@@ -265,7 +321,7 @@ export function mountContactForm(options: ContactFormOptions): () => void {
       retryVisible(false);
       setVerification(
         "verification-offline",
-        "You are offline. Your draft is kept here; reconnect to verify and send.",
+        "You are offline. Keep this tab open and reconnect to verify and send.",
       );
     },
     listener,
@@ -289,7 +345,8 @@ export function mountContactForm(options: ContactFormOptions): () => void {
       event.preventDefault();
       if (sending || !navigator.onLine || !token || !form.reportValidity()) return;
       const identity = requestId;
-      const payload = { ...values(), turnstileToken: token, requestId: identity };
+      const submitted = values();
+      const payload = { ...submitted, turnstileToken: token, requestId: identity };
       const controller = new AbortController();
       requestController = controller;
       const timeout = setTimeout(() => controller.abort(), 30_000);
@@ -349,11 +406,18 @@ export function mountContactForm(options: ContactFormOptions): () => void {
           form.reset();
           requestId = crypto.randomUUID();
           try {
-            if (lastStoredDraft !== null && localStorage.getItem(draftKey) === lastStoredDraft)
+            if (
+              lastStoredDraft === JSON.stringify(submitted) &&
+              localStorage.getItem(draftKey) === lastStoredDraft
+            )
               localStorage.removeItem(draftKey);
             lastStoredDraft = null;
           } catch {
-            /* Visible acceptance remains valid. */
+            warnDraft();
+          }
+          if (draftWarning !== undefined && lastStoredDraft === null) {
+            draftWarning = undefined;
+            showVerification();
           }
           setDelivery("accepted", "Message sent.", "delivery-accepted");
         } else {
