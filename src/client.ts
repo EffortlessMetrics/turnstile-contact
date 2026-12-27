@@ -202,6 +202,24 @@ export function mountContactForm(options: ContactFormOptions): () => void {
       listener,
     );
   }
+  const saveDraft = (edited?: string) => {
+    if (!persistDraft) return;
+    try {
+      // Do not merge separate enquiries or replace a newer draft with stale fields.
+      if (localStorage.getItem(draftKey) !== lastStoredDraft) return warnDraft(true);
+      const draft = edited ?? JSON.stringify(values());
+      if (draft !== lastStoredDraft) {
+        localStorage.setItem(draftKey, draft);
+        lastStoredDraft = draft;
+      }
+      if (draftWarning !== undefined) {
+        draftWarning = undefined;
+        showVerification();
+      }
+    } catch {
+      warnDraft();
+    }
+  };
   form.addEventListener(
     "input",
     (event) => {
@@ -213,37 +231,16 @@ export function mountContactForm(options: ContactFormOptions): () => void {
         return;
       requestId = crypto.randomUUID();
       if (!sending || form.dataset.contactState === "accepted") setDelivery("idle", "");
-      try {
-        if (persistDraft) {
-          // Do not merge separate enquiries or replace a newer draft with stale fields.
-          if (localStorage.getItem(draftKey) !== lastStoredDraft) return warnDraft(true);
-          const draft = JSON.stringify(values());
-          localStorage.setItem(draftKey, draft);
-          lastStoredDraft = draft;
-          if (draftWarning !== undefined) {
-            draftWarning = undefined;
-            showVerification();
-          }
-        }
-      } catch {
-        warnDraft();
-      }
+      saveDraft();
     },
     listener,
   );
-  // An editor can update a field without firing input. Keep such edits in the
-  // open form and update storage only while it still contains the submitted draft.
+  // Editors can change a field without firing input. Apply the same conflict and
+  // storage warnings so history restoration cannot overwrite an unsaved edit.
   const preserveEdits = (submitted: string) => {
     const current = JSON.stringify(values());
     if (current === submitted) return false;
-    try {
-      if (lastStoredDraft === submitted && localStorage.getItem(draftKey) === submitted) {
-        localStorage.setItem(draftKey, current);
-        lastStoredDraft = current;
-      }
-    } catch {
-      /* The current fields remain available even if storage is unavailable. */
-    }
+    saveDraft(current);
     return true;
   };
   const renderWidget = () => {

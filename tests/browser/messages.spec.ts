@@ -241,6 +241,46 @@ for (const success of [true, false]) {
     await page.reload();
     await expect(field).toHaveValue("Unsent edit");
   });
+
+  for (const scenario of ["typing", "full storage", "another tab"] as const) {
+    test(`${success ? "acceptance" : "failure"} keeps pending editor changes after ${scenario}`, async ({ page }) => {
+      await setup(page, false);
+      const field = page.getByLabel("Message", { exact: true });
+      await page.route("**/api/contact", async (route) => {
+        if (scenario === "typing") await field.fill("Intermediate edit");
+        await field.evaluate((element: HTMLTextAreaElement, scenario) => {
+          if (scenario === "full storage") {
+            Storage.prototype.setItem = () => { throw new DOMException("Full", "QuotaExceededError"); };
+          } else if (scenario === "another tab") {
+            const key = "contact-form-draft";
+            const other = JSON.parse(localStorage.getItem(key)!);
+            localStorage.setItem(key, JSON.stringify({ ...other, message: "Other draft" }));
+          }
+          element.setRangeText("Latest edit", 0, element.value.length);
+        }, scenario);
+        await route.fulfill({ json: { success } });
+      });
+      await page.locator("#submit").click();
+      await expect(page.locator("#delivery")).toHaveAttribute(
+        "data-contact-state", success ? "accepted-with-edits" : "error",
+      );
+      await expect(page.locator("#accepted")).toBeHidden();
+      const verification = page.locator("#verification");
+      if (scenario === "typing") await expect(verification).toHaveText("Verification ready.");
+      else await expect(verification).toContainText(
+        scenario === "full storage" ? "Draft storage is unavailable" : "changed elsewhere",
+      );
+      await page.evaluate(async () => {
+        window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      await expect(field).toHaveValue("Latest edit");
+      const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("contact-form-draft")!).message);
+      expect(saved).toBe(
+        scenario === "typing" ? "Latest edit" : scenario === "another tab" ? "Other draft" : "Private synthetic body",
+      );
+    });
+  }
 }
 
 test("accepted event contains only semantic status and preserves green indicator", async ({
