@@ -223,6 +223,34 @@ test.describe("local draft recovery", () => {
     });
   }
 
+  for (const rewritten of [false, true]) {
+    test(`acceptance ${rewritten ? "preserves a later rewrite of" : "clears"} a formatted draft`, async ({ page }) => {
+      const key = "contact-form-draft";
+      const saved = {
+        message: "Draft from an earlier form", subject: "Synthetic subject",
+        email: "sender@example.test", name: "Synthetic sender",
+      };
+      await page.goto("/");
+      await page.evaluate(({ key, saved }) => localStorage.setItem(key, JSON.stringify(saved, null, 2)), { key, saved });
+      await page.reload();
+      const message = page.getByLabel("Message", { exact: true });
+      await expect(message).toHaveValue(saved.message);
+      await page.route("**/api/contact", async (route) => {
+        if (rewritten) {
+          await page.evaluate(({ key, saved }) => localStorage.setItem(key, JSON.stringify(saved)), { key, saved });
+        }
+        await route.fulfill({ json: { success: true } });
+      });
+      await page.locator("#submit").click();
+      await expect(page.locator("#accepted")).toBeVisible();
+      expect(await page.evaluate((key) => localStorage.getItem(key), key)).toBe(
+        rewritten ? JSON.stringify(saved) : null,
+      );
+      await page.reload();
+      await expect(message).toHaveValue(rewritten ? saved.message : "");
+    });
+  }
+
   test("editing an older tab leaves the other draft intact and warns before leaving", async ({
     page, context,
   }) => {

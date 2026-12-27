@@ -144,7 +144,9 @@ export function mountContactForm(options: ContactFormOptions): () => void {
     const data = new FormData(form);
     return Object.fromEntries(fields.map((name) => [name, data.get(name)]));
   };
-  let lastStoredDraft: string | null = null;
+  // Compare fields to the submission, but preserve the exact text for detecting
+  // writes by another tab, including a rewrite with different JSON formatting.
+  let lastStoredDraft: { raw: string; snapshot?: string } | null = null;
   const warnDraft = (conflict = false) => {
     draftWarning = conflict
       ? message(
@@ -160,7 +162,7 @@ export function mountContactForm(options: ContactFormOptions): () => void {
   const restoreDraft = (history: boolean) => {
     try {
       const stored = localStorage.getItem(draftKey);
-      lastStoredDraft = stored;
+      lastStoredDraft = stored === null ? null : { raw: stored };
       const draft = stored === null ? {} : JSON.parse(stored);
       if (
         !draft ||
@@ -169,6 +171,7 @@ export function mountContactForm(options: ContactFormOptions): () => void {
         fields.some((name) => Object.hasOwn(draft, name) && typeof draft[name] !== "string")
       )
         return warnDraft();
+      if (lastStoredDraft) lastStoredDraft.snapshot = JSON.stringify(draft, [...fields]);
       for (const name of fields) {
         const field = form.elements.namedItem(name);
         if (!(field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement)) continue;
@@ -206,11 +209,11 @@ export function mountContactForm(options: ContactFormOptions): () => void {
     if (!persistDraft) return;
     try {
       // Do not merge separate enquiries or replace a newer draft with stale fields.
-      if (localStorage.getItem(draftKey) !== lastStoredDraft) return warnDraft(true);
+      if (localStorage.getItem(draftKey) !== (lastStoredDraft?.raw ?? null)) return warnDraft(true);
       const draft = edited ?? JSON.stringify(values());
-      if (draft !== lastStoredDraft) {
+      if (draft !== lastStoredDraft?.snapshot) {
         localStorage.setItem(draftKey, draft);
-        lastStoredDraft = draft;
+        lastStoredDraft = { raw: draft, snapshot: draft };
       }
       if (draftWarning !== undefined) {
         draftWarning = undefined;
@@ -438,8 +441,8 @@ export function mountContactForm(options: ContactFormOptions): () => void {
           requestId = crypto.randomUUID();
           try {
             if (
-              lastStoredDraft === JSON.stringify(submitted) &&
-              localStorage.getItem(draftKey) === lastStoredDraft
+              lastStoredDraft?.snapshot === draft &&
+              localStorage.getItem(draftKey) === lastStoredDraft.raw
             )
               localStorage.removeItem(draftKey);
             lastStoredDraft = null;

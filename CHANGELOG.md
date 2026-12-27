@@ -8,6 +8,7 @@ delivery identity after undo or autofill and retain pending edits made without
 an input event. Reject whitespace-only sender, recipient and provider bindings.
 Reconcile saved drafts on history navigation. Warn when another tab has changed
 the saved copy or storage is unavailable, including during a pending submission.
+Clear a confirmed, unchanged draft regardless of JSON spacing or field order.
 
 Reconcile publication state and add typechecked native server/client examples.
 Add optional semantic message overrides and state-only delivery events, stable
