@@ -28,6 +28,7 @@ export type ContactMessageCode =
   | "delivery-client-timeout"
   | "delivery-network-error"
   | "delivery-server-timeout"
+  | "delivery-unconfirmed"
   | "delivery-rejected"
   | "delivery-form-unavailable"
   | "delivery-service-unavailable";
@@ -58,6 +59,8 @@ export interface ContactFormOptions {
 
 const mounts = new WeakMap<HTMLFormElement, () => void>();
 const fields = ["name", "email", "subject", "message"] as const;
+const unconfirmed =
+  "We could not confirm delivery. Your message may have been accepted. Please wait before retrying. Another attempt may deliver a duplicate.";
 
 /** Native DOM client only; private bindings and server code are outside this entry point. */
 export function mountContactForm(options: ContactFormOptions): () => void {
@@ -84,6 +87,8 @@ export function mountContactForm(options: ContactFormOptions): () => void {
   const provider =
     options.turnstile ?? (() => (window as Window & { turnstile?: TurnstileClient }).turnstile);
   let requestId = crypto.randomUUID();
+  // Keep only the most recent failed attempt, in memory for this mount.
+  let retry: { draft: string; requestId: string } | undefined;
   let token = "";
   let widgetId = "";
   let sending = false;
@@ -170,6 +175,21 @@ export function mountContactForm(options: ContactFormOptions): () => void {
     },
     listener,
   );
+  // An editor can update a field without firing input. Keep such edits in the
+  // open form and update storage only while it still contains the submitted draft.
+  const preserveEdits = (submitted: string) => {
+    const current = JSON.stringify(values());
+    if (current === submitted) return false;
+    try {
+      if (lastStoredDraft === submitted && localStorage.getItem(draftKey) === submitted) {
+        localStorage.setItem(draftKey, current);
+        lastStoredDraft = current;
+      }
+    } catch {
+      /* The current fields remain available even if storage is unavailable. */
+    }
+    return true;
+  };
   const renderWidget = () => {
     const turnstile = provider();
     if (disposed || !navigator.onLine || !turnstile) return;
@@ -289,9 +309,13 @@ export function mountContactForm(options: ContactFormOptions): () => void {
       event.preventDefault();
       if (sending || !navigator.onLine || !token || !form.reportValidity()) return;
       const identity = requestId;
-      const payload = { ...values(), turnstileToken: token, requestId: identity };
+      const submitted = values();
+      const payload = { ...submitted, turnstileToken: token, requestId: identity };
       const controller = new AbortController();
       requestController = controller;
+      // Undo and autofill can emit input events without changing the final fields.
+      const draft = JSON.stringify(submitted);
+      if (retry) payload.requestId = retry.draft === draft ? retry.requestId : crypto.randomUUID();
       const timeout = setTimeout(() => controller.abort(), 30_000);
       sending = true;
       submitButton.disabled = true;
@@ -310,46 +334,60 @@ export function mountContactForm(options: ContactFormOptions): () => void {
           if (error instanceof TypeError) failureCode = "delivery-network-error";
           return null;
         });
+        const data = (result && typeof result === "object" ? result : {}) as {
+          success?: unknown;
+          error?: unknown;
+          code?: unknown;
+        };
         if (
           !response.ok ||
-          !result ||
-          typeof result !== "object" ||
-          !("success" in result) ||
-          result.success !== true
+          data.success !== true ||
+          data.error != null ||
+          data.code === "form-unavailable" ||
+          data.code === "service-unavailable" ||
+          data.code === "delivery-unconfirmed"
         ) {
-          if (result && typeof result === "object" && "code" in result) {
-            if (result.code === "form-unavailable") failureCode = "delivery-form-unavailable";
-            if (result.code === "service-unavailable") failureCode = "delivery-service-unavailable";
-          } else if (result && typeof result === "object" && "error" in result) {
-            // Compatibility with legacy endpoints before machine-readable codes.
-            // Keep these translations in the producer, not consumer DOM observers.
+          const serverMessage =
+            typeof data.error === "string" && data.error.trim() ? data.error : undefined;
+          if (data.code === "form-unavailable") failureCode = "delivery-form-unavailable";
+          else if (data.code === "service-unavailable") failureCode = "delivery-service-unavailable";
+          else if (data.code === "delivery-unconfirmed") failureCode = "delivery-unconfirmed";
+          else if (
+            failureCode === "delivery-rejected" &&
+            !serverMessage &&
+            (response.ok || response.status >= 500) &&
+            data.success !== false
+          )
+            failureCode = "delivery-unconfirmed";
+          else if (data.code === undefined) {
+            // Older endpoints used text instead of machine-readable availability codes.
             if (
-              result.error === "The form is unavailable. Please use email instead." ||
-              result.error === "The form is unavailable. Please try again later."
+              data.error === "The form is unavailable. Please use email instead." ||
+              data.error === "The form is unavailable. Please try again later."
             )
               failureCode = "delivery-form-unavailable";
             if (
-              result.error === "The service is unavailable. Please use email instead." ||
-              result.error === "The service is unavailable. Please try again later."
+              data.error === "The service is unavailable. Please use email instead." ||
+              data.error === "The service is unavailable. Please try again later."
             )
               failureCode = "delivery-service-unavailable";
           }
-          const message =
-            result &&
-            typeof result === "object" &&
-            "error" in result &&
-            typeof result.error === "string" &&
-            result.error.trim().length > 0
-              ? result.error
+          const fallback =
+            failureCode === "delivery-unconfirmed" || failureCode === "delivery-server-timeout"
+              ? unconfirmed
               : "Your message could not be sent. Please retry.";
-          throw new Error(message);
+          throw new Error(serverMessage ?? fallback);
         }
         if (disposed) return;
-        if (identity === requestId) {
+        retry = undefined;
+        if (!preserveEdits(draft)) {
           form.reset();
           requestId = crypto.randomUUID();
           try {
-            if (lastStoredDraft !== null && localStorage.getItem(draftKey) === lastStoredDraft)
+            if (
+              lastStoredDraft === JSON.stringify(submitted) &&
+              localStorage.getItem(draftKey) === lastStoredDraft
+            )
               localStorage.removeItem(draftKey);
             lastStoredDraft = null;
           } catch {
@@ -357,6 +395,7 @@ export function mountContactForm(options: ContactFormOptions): () => void {
           }
           setDelivery("accepted", "Message sent.", "delivery-accepted");
         } else {
+          requestId = crypto.randomUUID();
           setDelivery(
             "accepted-with-edits",
             "Message sent. Your changes have not been sent.",
@@ -365,16 +404,17 @@ export function mountContactForm(options: ContactFormOptions): () => void {
         }
       } catch (error) {
         if (disposed) return;
+        preserveEdits(draft);
+        retry = { draft, requestId: payload.requestId };
+        const timedOut = error instanceof DOMException && error.name === "AbortError";
         setDelivery(
           "error",
-          error instanceof DOMException && error.name === "AbortError"
-            ? "The request timed out. Your message may have been accepted. Please wait before retrying; another attempt may deliver a duplicate."
-            : error instanceof Error
+          timedOut
+            ? "The request timed out. Your message may have been accepted. Please wait before retrying. Another attempt may deliver a duplicate."
+            : failureCode !== "delivery-network-error" && error instanceof Error
               ? error.message
-              : "Your message could not be sent. Please retry.",
-          error instanceof DOMException && error.name === "AbortError"
-            ? "delivery-client-timeout"
-            : failureCode,
+              : unconfirmed,
+          timedOut ? "delivery-client-timeout" : failureCode,
         );
       } finally {
         clearTimeout(timeout);
@@ -391,6 +431,7 @@ export function mountContactForm(options: ContactFormOptions): () => void {
   const dispose = () => {
     if (disposed) return;
     disposed = true;
+    retry = undefined;
     events.abort();
     requestController?.abort();
     cancelLoader();

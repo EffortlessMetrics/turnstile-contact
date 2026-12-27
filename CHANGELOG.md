@@ -2,6 +2,11 @@
 
 ## 0.1.9 - unpublished candidate
 
+Confirm the mail provider's receipt before reporting success. Preserve the form
+and warn about possible delivery when confirmation is missing. Keep the same
+delivery identity after undo or autofill and retain pending edits made without
+an input event. Reject whitespace-only sender, recipient and provider bindings.
+
 Reconcile publication state and add typechecked native server/client examples.
 Add optional semantic message overrides and state-only delivery events, stable
 availability response codes and published-baseline rollback qualification in CI.

@@ -69,18 +69,22 @@ Install that candidate archive with scripts disabled to use the API; it is not
 available from the registry. Omit overrides to retain every default
 message. Keys are `verification-ready`, `verification-expired`, `verification-failed`,
 `verification-offline`, `verification-reconnected`, `verification-load-failed`,
-`delivery-sending`, `delivery-accepted`, `delivery-accepted-with-edits`, `delivery-client-timeout`,
+`delivery-sending`, `delivery-accepted`, `delivery-accepted-with-edits`,
+`delivery-unconfirmed`, `delivery-client-timeout`,
 `delivery-network-error`, `delivery-server-timeout`, `delivery-rejected`,
 `delivery-form-unavailable` and `delivery-service-unavailable`. Server rejection text
 is preserved unless its corresponding override is supplied. A 504 response selects
 `delivery-server-timeout` without assuming which provider timed out. POST availability
-responses carry additive JSON `code: "form-unavailable"` or `"service-unavailable"`;
-existing text, status and disabled/configuration behavior are unchanged. When old
+responses carry JSON `code: "form-unavailable"` or `"service-unavailable"`.
+An inconclusive mail receipt returns `code: "delivery-unconfirmed"`. When old
 endpoints omit machine codes, the producer also recognizes known legacy form/service
 unavailability messages for optional overrides; consumers do not compare English text.
 
-For example, pass `messages: { "delivery-network-error": "Please reconnect and retry." }`
-to the mount options. The delivery-status element also emits bubbling, composed
+For example, pass `messages: { "delivery-sending": "Sending your enquiry…" }`
+to the mount options. Preserve the duplicate warning in any custom text for
+network failures, timeouts and unconfirmed delivery.
+
+The delivery-status element also emits bubbling, composed
 `contact:delivery-state` events with exported `ContactDeliveryState` detail containing
 only `state` and optional `code`. Consumers can focus their error status through this
 event instead of observing or comparing English text. No form values, identifiers,
@@ -114,6 +118,29 @@ POST accepts `application/json` with optional parameters such as `charset=utf-8`
 POST JSON: name (100), email (254), subject (200), message (5000), turnstileToken (2048). Additive requestId, if supplied, must be UUID v4. Streamed body cap is 16 KiB. Header controls are rejected and HTML escapes user content; legitimate code stays text. No bodies, tokens, credentials or addresses are logged. Clients retain fields on failure and get a fresh token; unchanged retries retain requestId.
 
 Configured Resend is always selected, with bounded retry and a stable hashed idempotency key tied to origin/action, sender/recipient, identifier and fields. Without requestId the legacy token is the identifier; a fresh token cannot provide the same cross-request idempotency guarantee. Resend failure never switches providers. Only absent Resend selects Mailgun, preserving escaped HTML/text and reply-to. Mailgun times out after eight seconds and has no automatic retries because ambiguous sends lack an equivalent idempotency contract. Acceptance is not inbox delivery or exactly-once delivery. Errors offer no email/mailto fallback.
+
+### Delivery confirmation in the unpublished candidate
+
+Configure a nonblank sender, recipient, verification secret and key for the selected
+provider. A whitespace-only Resend key stops the request before verification, even
+if Mailgun is available. The configured sender and recipient identify the route.
+The visitor's validated address goes in Reply-To.
+
+After an HTTP success, both provider adapters require a JSON object with a nonblank
+string `id` and no conflicting error or negative success flag. The eight-second
+deadline includes reading the receipt body. A missing, interrupted or contradictory receipt
+returns 502 (`delivery-unconfirmed`). A deadline returns 504. Neither case triggers
+another send after successful response headers. Provider IDs and raw responses stay
+out of client responses and events. Published 0.1.8 trusts the HTTP status alone.
+
+A lost reply can mean the provider already accepted the message. Keep the form open
+and wait before retrying. The client remembers only the last failed submission's four
+fields and request ID in memory for the current mount. An unchanged retry gets a new
+verification token and reuses that ID, including after undo or same-value autofill.
+A changed message gets a new ID. Acceptance clears only matching content. Current
+edits stay visible even if an editor changed the form without emitting `input`.
+Reloading or remounting starts a new delivery identity. A manual Mailgun retry can
+duplicate delivery.
 
 ## Rate limits and qualification
 

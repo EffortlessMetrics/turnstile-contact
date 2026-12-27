@@ -9,13 +9,6 @@ export class FetchTimeoutError extends Error {
   }
 }
 
-export function fetchWithTimeout(
-  url: string | URL | Request,
-  options: FetchTimeoutOptions = {},
-): Promise<Response> {
-  return fetchAndReadWithTimeout(url, options, (response) => response);
-}
-
 export async function fetchAndReadWithTimeout<T>(
   url: string | URL | Request,
   options: FetchTimeoutOptions,
