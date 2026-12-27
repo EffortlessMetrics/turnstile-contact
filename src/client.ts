@@ -88,7 +88,7 @@ export function mountContactForm(options: ContactFormOptions): () => void {
     options.turnstile ?? (() => (window as Window & { turnstile?: TurnstileClient }).turnstile);
   let requestId = crypto.randomUUID();
   // Keep only the most recent failed attempt, in memory for this mount.
-  let retry: { draft: string; requestId: string } | undefined;
+  let retry: { draft: string; requestId: typeof requestId } | undefined;
   let token = "";
   let widgetId = "";
   let sending = false;
