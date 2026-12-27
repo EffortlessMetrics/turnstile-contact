@@ -1,9 +1,10 @@
-import { fetchWithTimeout, type FetchTimeoutOptions, FetchTimeoutError } from "./fetch-timeout";
+import { fetchAndReadWithTimeout, type FetchTimeoutOptions, FetchTimeoutError } from "./fetch-timeout";
 
 export interface FetchRetryOptions extends FetchTimeoutOptions {
   retries?: number;
   backoffMs?: number;
   retryCondition?: (error: Error, attempt: number, lastResponse?: Response) => boolean;
+  readResponse?: (response: Response) => Promise<Response> | Response;
 }
 
 export class FetchRetryError extends Error {
@@ -42,14 +43,19 @@ export async function fetchWithRetry(
     retries = 2,
     backoffMs = 1000,
     retryCondition = defaultRetryCondition,
+    readResponse = (response) => response,
     ...fetchOptions
   }: FetchRetryOptions = {},
 ): Promise<Response> {
   let lastError: Error | null = null;
 
   for (let attempt = 0; attempt <= retries; attempt++) {
+    let receivedSuccess = false;
     try {
-      const response = await fetchWithTimeout(url, fetchOptions);
+      const response = await fetchAndReadWithTimeout(url, fetchOptions, (result) => {
+        receivedSuccess = result.ok;
+        return readResponse(result);
+      });
 
       // Check if response status indicates we should retry
       if (response.status >= 500 && response.status < 600) {
@@ -80,7 +86,8 @@ export async function fetchWithRetry(
 
       return response;
     } catch (error) {
-      if (!(error instanceof Error)) {
+      // A 2xx may already represent a queued send, even if its receipt was lost.
+      if (receivedSuccess || !(error instanceof Error)) {
         throw error;
       }
 

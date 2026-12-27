@@ -12,15 +12,16 @@ const messages = {
   "delivery-server-timeout": "Custom service timeout",
   "delivery-form-unavailable": "Custom form unavailable",
   "delivery-service-unavailable": "Custom service unavailable",
+  "delivery-unconfirmed": "Custom unconfirmed",
   "delivery-client-timeout": "Custom client timeout",
   "delivery-accepted": "Custom accepted",
   "delivery-accepted-with-edits": "Custom accepted with edits",
 };
-async function setup(page: import("@playwright/test").Page) {
+async function setup(page: import("@playwright/test").Page, customMessages = true) {
   await page.addInitScript((messages) => {
     (window as any).contactMessages = messages;
   }, messages);
-  await page.goto("/?customMessages=true");
+  await page.goto(customMessages ? "/?customMessages=true" : "/");
   await page.getByLabel("Name", { exact: true }).fill("Private synthetic name");
   await page.getByLabel("Email", { exact: true }).fill("private@example.test");
   await page.getByLabel("Subject", { exact: true }).fill("Synthetic subject");
@@ -38,6 +39,13 @@ test("semantic verification messages preserve disabled/ready lifecycle", async (
 });
 for (const scenario of [
   { name: "network", code: "delivery-network-error", expected: "Custom network" },
+  {
+    name: "unconfirmed",
+    code: "delivery-unconfirmed",
+    status: 502,
+    serverCode: "delivery-unconfirmed",
+    expected: "Custom unconfirmed",
+  },
   {
     name: "server-timeout",
     code: "delivery-server-timeout",
@@ -150,6 +158,131 @@ test("client timeout message preserves request identity and draft", async ({ pag
     code: "delivery-client-timeout",
   });
 });
+
+for (const outcome of ["missing receipt", "lost response", "empty response", "conflicting response"]) {
+  test(`${outcome} warns about duplicates and keeps the draft until a deliberate retry`, async ({ page }) => {
+    const posts: { requestId: string; turnstileToken: string }[] = [];
+    await page.route("**/api/contact", (route) => {
+      posts.push(route.request().postDataJSON());
+      if (posts.length > 1) return route.fulfill({ json: { success: true } });
+      if (outcome === "lost response") return route.abort();
+      if (outcome === "empty response") return route.fulfill({ status: 204 });
+      if (outcome === "conflicting response")
+        return route.fulfill({ json: { success: true, code: "delivery-unconfirmed" } });
+      return route.fulfill({
+        status: 502,
+        json: {
+          code: "delivery-unconfirmed",
+          error: "Wait before retrying. Another attempt may deliver a duplicate.",
+        },
+      });
+    });
+    await setup(page, false);
+    const submit = page.getByRole("button", { name: "Send message", exact: true });
+    await submit.press("Enter");
+    const status = page.locator("#delivery");
+    await expect(status).toContainText("may deliver a duplicate");
+    await expect(status).toBeVisible();
+    await expect(status).toHaveAttribute("role", "status");
+    await expect(status).toHaveAttribute("aria-atomic", "true");
+    await expect(page.locator("#accepted")).toBeHidden();
+    await expect(page.getByLabel("Message", { exact: true })).toHaveValue("Private synthetic body");
+    expect(await page.evaluate(() => JSON.parse(localStorage.getItem("contact-form-draft")!).message))
+      .toBe("Private synthetic body");
+    expect(posts).toHaveLength(1);
+    if (outcome === "lost response") {
+      const field = page.getByLabel("Message", { exact: true });
+      await field.press("End");
+      await field.press("x");
+      await field.press("Backspace");
+      await expect(field).toHaveValue("Private synthetic body");
+    }
+    await submit.click();
+    await expect(page.locator("#accepted")).toBeVisible();
+    expect(posts).toHaveLength(2);
+    expect(posts[1].requestId).toBe(posts[0].requestId);
+    expect(posts[1].turnstileToken).not.toBe(posts[0].turnstileToken);
+  });
+}
+
+test("a changed message gets a new identity after an interrupted send", async ({ page }) => {
+  const ids: string[] = [];
+  await page.route("**/api/contact", (route) => {
+    ids.push(route.request().postDataJSON().requestId);
+    return route.abort();
+  });
+  await setup(page);
+  const submit = page.getByRole("button", { name: "Send message", exact: true });
+  await submit.click();
+  await expect(page.locator("#delivery")).toHaveText("Custom network");
+  await page.getByLabel("Message", { exact: true }).fill("A different enquiry");
+  await submit.click();
+  await expect(page.locator("#delivery")).toHaveText("Custom network");
+  expect(ids).toHaveLength(2);
+  expect(ids[1]).not.toBe(ids[0]);
+});
+
+for (const success of [true, false]) {
+  test(`${success ? "acceptance" : "failure"} preserves edits without an input event`, async ({ page }) => {
+    await setup(page, false);
+    const field = page.getByLabel("Message", { exact: true });
+    await page.route("**/api/contact", async (route) => {
+      await field.evaluate((element: HTMLTextAreaElement) => {
+        element.setRangeText("Unsent edit", 0, element.value.length);
+      });
+      await route.fulfill({ json: { success } });
+    });
+    await page.getByRole("button", { name: "Send message", exact: true }).click();
+    await expect(page.locator("#delivery")).toHaveAttribute(
+      "data-contact-state", success ? "accepted-with-edits" : "error",
+    );
+    await expect(page.locator("#accepted")).toBeHidden();
+    await expect(field).toHaveValue("Unsent edit");
+    await page.reload();
+    await expect(field).toHaveValue("Unsent edit");
+  });
+
+  for (const scenario of ["typing", "full storage", "another tab"] as const) {
+    test(`${success ? "acceptance" : "failure"} keeps pending editor changes after ${scenario}`, async ({ page }) => {
+      await setup(page, false);
+      const field = page.getByLabel("Message", { exact: true });
+      await page.route("**/api/contact", async (route) => {
+        if (scenario === "typing") await field.fill("Intermediate edit");
+        await field.evaluate((element: HTMLTextAreaElement, scenario) => {
+          if (scenario === "full storage") {
+            Storage.prototype.setItem = () => { throw new DOMException("Full", "QuotaExceededError"); };
+          } else if (scenario === "another tab") {
+            const key = "contact-form-draft";
+            const other = JSON.parse(localStorage.getItem(key)!);
+            localStorage.setItem(key, JSON.stringify({ ...other, message: "Other draft" }));
+          }
+          element.setRangeText("Latest edit", 0, element.value.length);
+        }, scenario);
+        await route.fulfill({ json: { success } });
+      });
+      await page.locator("#submit").click();
+      await expect(page.locator("#delivery")).toHaveAttribute(
+        "data-contact-state", success ? "accepted-with-edits" : "error",
+      );
+      await expect(page.locator("#accepted")).toBeHidden();
+      const verification = page.locator("#verification");
+      if (scenario === "typing") await expect(verification).toHaveText("Verification ready.");
+      else await expect(verification).toContainText(
+        scenario === "full storage" ? "Draft storage is unavailable" : "changed elsewhere",
+      );
+      await page.evaluate(async () => {
+        window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      await expect(field).toHaveValue("Latest edit");
+      const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("contact-form-draft")!).message);
+      expect(saved).toBe(
+        scenario === "typing" ? "Latest edit" : scenario === "another tab" ? "Other draft" : "Private synthetic body",
+      );
+    });
+  }
+}
+
 test("accepted event contains only semantic status and preserves green indicator", async ({
   page,
 }) => {

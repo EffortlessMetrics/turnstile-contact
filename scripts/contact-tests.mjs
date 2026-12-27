@@ -38,6 +38,13 @@ function env() {
     CONTACT_RATE_LIMIT: kv(),
   };
 }
+function mailgunEnv() {
+  const e = env();
+  delete e.RESEND_API_KEY;
+  e.MAILGUN_API_KEY = "mock-mailgun";
+  e.MAILGUN_DOMAIN = "mail.example";
+  return e;
+}
 function request(payload = body, headers = {}, url = origin + "/api/contact") {
   return new Request(url, {
     method: "POST",
@@ -64,7 +71,12 @@ globalThis.fetch = async (url, options) => {
   ) {
     const item = vendor.shift();
     if (item instanceof Error) throw item;
-    return new Response("{}", { status: item ?? 200 });
+    if (item instanceof Response) return item;
+    if (typeof item === "function") return item(options);
+    const receipt = String(url).includes("mailgun")
+      ? { id: "<synthetic-id@mail.example>", message: "Queued. Thank you." }
+      : { id: "synthetic-id" };
+    return Response.json(receipt, { status: item ?? 200 });
   }
   throw new Error("Unexpected network request");
 };
@@ -93,6 +105,90 @@ try {
     }
     assert.equal(calls.length, 0);
   });
+  if (candidate) {
+    await check("blank delivery bindings stop before verification or mail", async () => {
+      for (const key of [
+        "CONTACT_FROM", "CONTACT_TO", "TURNSTILE_SECRET_KEY", "MAILGUN_API_KEY", "RESEND_API_KEY",
+      ]) {
+        const e = { ...mailgunEnv(), [key]: "  " };
+        const result = await onRequestPost({ request: request(), env: e });
+        assert.equal(result.status, 503, key);
+        assert.equal((await result.json()).code, "form-unavailable");
+      }
+      assert.equal(calls.length, 0);
+    });
+    await check("both providers require an unambiguous receipt and keep it private", async () => {
+      for (const e of [env(), mailgunEnv()]) {
+        const accepted = await onRequestPost({ request: request(), env: e });
+        assert.equal(accepted.status, 200);
+        assert.deepEqual(await accepted.json(), {
+          success: true, message: "Message accepted. Thank you.",
+        });
+        const sent = calls.at(-1).options.body;
+        const envelope = e.RESEND_API_KEY ? JSON.parse(sent) : Object.fromEntries(sent);
+        assert.equal(envelope.from, e.CONTACT_FROM);
+        assert.equal(envelope.to, e.CONTACT_TO);
+        assert.equal(envelope[e.RESEND_API_KEY ? "reply_to" : "h:Reply-To"], body.email);
+        for (const reply of [
+          new Response(null, { status: 204 }),
+          new Response("incomplete"),
+          Response.json(null),
+          Response.json({}),
+          Response.json({ id: "   " }),
+          Response.json({ id: 1 }),
+          Response.json({ id: "synthetic-id", success: false }),
+          Response.json({ id: "synthetic-id", error: "private provider detail" }),
+          new Response(new ReadableStream({
+            start(controller) { controller.error(new TypeError("fetch failed")); },
+          })),
+        ]) {
+          calls = [];
+          vendor = [reply];
+          const result = await onRequestPost({
+            request: request(), env: { ...e, CONTACT_RATE_LIMIT: kv() },
+          });
+          assert.equal(result.status, 502);
+          const data = await result.json();
+          assert.equal(data.success, undefined);
+          assert.equal(data.code, "delivery-unconfirmed");
+          assert.match(data.error, /may have been accepted/);
+          assert.match(
+            data.error,
+            e.RESEND_API_KEY ? /same Resend delivery identifier/ : /may deliver a duplicate/,
+          );
+          assert.doesNotMatch(data.error, /synthetic-id|private provider detail|fetch failed/);
+          assert.equal(calls.length, 2, "one verification and one send");
+        }
+      }
+    });
+    await check("mail receipt body shares the deadline and never triggers a resend", async () => {
+      const deadline = AbortSignal.timeout;
+      const limits = [];
+      AbortSignal.timeout = (ms) => {
+        limits.push(ms);
+        const controller = new AbortController();
+        setTimeout(() => controller.abort(new DOMException("Timed out", "TimeoutError")), 20);
+        return controller.signal;
+      };
+      try {
+        for (const e of [env(), mailgunEnv()]) {
+          calls = [];
+          vendor = [({ signal }) => new Response(new ReadableStream({
+            start(controller) {
+              signal.addEventListener("abort", () => controller.error(signal.reason), { once: true });
+            },
+          }))];
+          const result = await onRequestPost({ request: request(), env: e });
+          assert.equal(result.status, 504);
+          assert.match((await result.json()).error, /may have been accepted/);
+          assert.equal(calls.length, 2);
+        }
+        assert.deepEqual(limits, [5000, 8000, 5000, 8000]);
+      } finally {
+        AbortSignal.timeout = deadline;
+      }
+    });
+  }
   await check("reject missing, forged, personal and mismatched origins before work", async () => {
     for (const value of [
       "",
@@ -467,10 +563,7 @@ try {
   await check(
     "Mailgun only when Resend is unconfigured, with escaped reply-to delivery",
     async () => {
-      const e = env();
-      delete e.RESEND_API_KEY;
-      e.MAILGUN_API_KEY = "mock-mailgun";
-      e.MAILGUN_DOMAIN = "mail.example";
+      const e = mailgunEnv();
       assert.equal(
         (
           await onRequestPost({
@@ -501,15 +594,14 @@ try {
   await check(
     "Mailgun ambiguous sends are not retried and errors offer no public email fallback",
     async () => {
-      const e = env();
-      delete e.RESEND_API_KEY;
-      e.MAILGUN_API_KEY = "mock-mailgun";
-      e.MAILGUN_DOMAIN = "mail.example";
+      const e = mailgunEnv();
       vendor = [503];
       const failed = await onRequestPost({ request: request(), env: e });
       assert.equal(failed.status, 502);
       assert.equal(calls.filter((c) => c.url.includes("mailgun")).length, 1);
-      assert.doesNotMatch(await failed.text(), /use email|mailto:|recipient@example/);
+      const text = await failed.text();
+      assert.doesNotMatch(text, /use email|mailto:|recipient@example/);
+      if (candidate) assert.match(text, /may deliver a duplicate/);
       const prior = globalThis.fetch;
       globalThis.fetch = async (url, options) => {
         if (String(url).includes("mailgun")) {
@@ -530,14 +622,9 @@ try {
     "timeout guidance promises stable identity only for Resend with requestId",
     async () => {
       for (const kind of ["resend-id", "resend-legacy", "mailgun"]) {
-        const e = env(),
+        const e = kind === "mailgun" ? mailgunEnv() : env(),
           data = { ...body };
         if (kind === "resend-legacy") delete data.requestId;
-        if (kind === "mailgun") {
-          delete e.RESEND_API_KEY;
-          e.MAILGUN_API_KEY = "mock-mailgun";
-          e.MAILGUN_DOMAIN = "mail.example";
-        }
         let sends = 0;
         const prior = globalThis.fetch;
         globalThis.fetch = async (url, options) => {

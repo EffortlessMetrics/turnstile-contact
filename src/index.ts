@@ -1,4 +1,4 @@
-import { fetchAndReadWithTimeout, fetchWithTimeout, FetchTimeoutError } from "./fetch-timeout";
+import { fetchAndReadWithTimeout, FetchTimeoutError } from "./fetch-timeout";
 import { fetchWithRetry, FetchRetryError } from "./fetch-retry";
 import { sanitizeContactForm, sanitizeEmail, escapeHtml } from "./sanitize";
 import { ValidationError } from "./errors";
@@ -117,6 +117,23 @@ function validate(raw: unknown) {
     requestId: typeof data.requestId === "string" ? data.requestId : undefined,
   };
 }
+// Both send APIs acknowledge a queued message with an opaque, top-level id.
+// Never expose that receipt or any provider response text to the visitor.
+async function readDeliveryReceipt(sent: Response) {
+  if (!sent.ok) return sent;
+  const receipt: unknown = await sent.json();
+  if (
+    !receipt ||
+    typeof receipt !== "object" ||
+    !("id" in receipt) ||
+    typeof receipt.id !== "string" ||
+    !receipt.id.trim() ||
+    ("error" in receipt && receipt.error != null) ||
+    ("success" in receipt && receipt.success !== true)
+  )
+    throw new Error("Unconfirmed delivery");
+  return sent;
+}
 export async function handleContactPost(request: Request, env: ContactEnv): Promise<Response> {
   const context = { request, env };
   if (env.CONTACT_ENABLED !== "true")
@@ -128,13 +145,14 @@ export async function handleContactPost(request: Request, env: ContactEnv): Prom
   if (!origin) return response(403, { error: "Request origin is not allowed." });
   const hostname = new URL(origin).hostname;
   if (
-    !env.TURNSTILE_SECRET_KEY ||
-    (!env.RESEND_API_KEY &&
-      (!env.MAILGUN_API_KEY ||
+    !env.TURNSTILE_SECRET_KEY?.trim() ||
+    (env.RESEND_API_KEY
+      ? !env.RESEND_API_KEY.trim()
+      : !env.MAILGUN_API_KEY?.trim() ||
         !env.MAILGUN_DOMAIN ||
-        !/^[a-zA-Z0-9.-]+$/.test(env.MAILGUN_DOMAIN))) ||
-    !env.CONTACT_FROM ||
-    !env.CONTACT_TO ||
+        !/^[a-zA-Z0-9.-]+$/.test(env.MAILGUN_DOMAIN)) ||
+    !env.CONTACT_FROM?.trim() ||
+    !env.CONTACT_TO?.trim() ||
     env.CONTACT_TURNSTILE_HOSTNAME !== hostname ||
     (env.CONTACT_TURNSTILE_ACTION !== undefined &&
       !/^[a-zA-Z0-9_-]{1,32}$/.test(env.CONTACT_TURNSTILE_ACTION))
@@ -232,8 +250,11 @@ export async function handleContactPost(request: Request, env: ContactEnv): Prom
           timeout: 8000,
           retries: 1,
           backoffMs: 500,
+          readResponse: readDeliveryReceipt,
         })
       : await sendMailgun(env, data, html);
+    // Mailgun has no automatic retries. A service failure can leave its outcome unknown.
+    if (sent.status >= 500) throw new Error("Unconfirmed delivery");
     if (!sent.ok)
       throw new RequestError(
         502,
@@ -251,16 +272,23 @@ export async function handleContactPost(request: Request, env: ContactEnv): Prom
     if (error instanceof ValidationError)
       return response(400, { error: "Check your message fields." }, origin);
     const cause = error instanceof FetchRetryError ? error.lastError : error;
-    if (cause instanceof FetchTimeoutError)
+    const timedOut = cause instanceof FetchTimeoutError;
+    if (deliveryStarted) {
+      const problem = timedOut ? "The email service timed out." : "We could not confirm delivery.";
+      const guidance = stableDeliveryIdentifier
+        ? "Your message may have been accepted. Retrying unchanged in this open form uses the same Resend delivery identifier."
+        : "Your message may have been accepted. Please wait before retrying. Another attempt may deliver a duplicate.";
+      const code = error instanceof FetchRetryError ? "service-unavailable" : "delivery-unconfirmed";
+      return response(
+        timedOut ? 504 : 502,
+        { error: problem + " " + guidance, ...(timedOut ? {} : { code }) },
+        origin,
+      );
+    }
+    if (timedOut)
       return response(
         504,
-        {
-          error: !deliveryStarted
-            ? "Verification timed out. Please try again with fresh verification."
-            : stableDeliveryIdentifier
-              ? "The email service timed out. Your message may have been accepted; retrying unchanged uses the same Resend delivery identifier."
-              : "The email service timed out. Your message may have been accepted. Please wait before retrying; another attempt may deliver a duplicate.",
-        },
+        { error: "Verification timed out. Please try again with fresh verification." },
         origin,
       );
     return response(
@@ -287,12 +315,16 @@ async function sendMailgun(
   form.set("html", html);
   // Mailgun has no equivalent idempotency contract. Do not automatically retry
   // ambiguous sends or switch providers after a configured Resend failure.
-  return fetchWithTimeout(`https://api.mailgun.net/v3/${env.MAILGUN_DOMAIN}/messages`, {
-    method: "POST",
-    headers: { Authorization: "Basic " + btoa("api:" + env.MAILGUN_API_KEY) },
-    body: form,
-    timeout: 8000,
-  });
+  return fetchAndReadWithTimeout(
+    `https://api.mailgun.net/v3/${env.MAILGUN_DOMAIN}/messages`,
+    {
+      method: "POST",
+      headers: { Authorization: "Basic " + btoa("api:" + env.MAILGUN_API_KEY) },
+      body: form,
+      timeout: 8000,
+    },
+    readDeliveryReceipt,
+  );
 }
 export async function handleContactOptions(request: Request, env: ContactEnv) {
   const context = { request, env };

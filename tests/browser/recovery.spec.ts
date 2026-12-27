@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+declare const process: { env: Record<string, string | undefined> };
 test("offline and reconnect invalidate stale success, error and expiry callbacks", async ({
   page,
 }) => {
@@ -45,7 +46,7 @@ test("offline and reconnect invalidate stale success, error and expiry callbacks
   await expect(submit).toBeEnabled();
   expect(sends).toBe(0);
 });
-test("HTML platform errors show the visible retry message rather than JSON parser details", async ({
+test("HTML platform errors show a visible message without JSON parser details", async ({
   page,
 }) => {
   await page.route("**/api/contact", (r) =>
@@ -54,9 +55,10 @@ test("HTML platform errors show the visible retry message rather than JSON parse
   await page.goto("/");
   await fields(page);
   await page.getByRole("button", { name: "Send message", exact: true }).click();
-  await expect(page.locator("#delivery")).toHaveText(
-    "Your message could not be sent. Please retry.",
-  );
+  if (process.env.CONTACT_EXPECT_MESSAGE_API === "true")
+    await expect(page.locator("#delivery")).toContainText("may deliver a duplicate");
+  else
+    await expect(page.locator("#delivery")).toHaveText("Your message could not be sent. Please retry.");
   await expect(page.locator("#delivery")).toBeVisible();
   await expect(page.locator("#accepted")).toBeHidden();
 });
